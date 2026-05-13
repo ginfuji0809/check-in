@@ -64,20 +64,42 @@ function setupNav() {
 }
 
 function navigateTo(page, data) {
+  // 保存滚动位置
+  const main = document.getElementById('main-content');
+  if (state.currentPage === 'home') {
+    state.homeScrollTop = main.scrollTop;
+  } else if (state.currentPage === 'project-detail') {
+    state.detailScrollTop = main.scrollTop;
+  }
   state.currentPage = page;
   document.querySelectorAll('.nav-item').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.page === page);
   });
   const backBtn = document.getElementById('btn-back');
-  if (['project-detail', 'edit-project'].includes(page)) {
+  if (['project-detail', 'edit-project', 'category-view'].includes(page)) {
     backBtn.classList.remove('hidden');
   } else {
     backBtn.classList.add('hidden');
   }
   renderPage(page, data);
+
+  // 恢复滚动位置
+  setTimeout(() => {
+    if (page === 'home' && state.homeScrollTop) {
+      document.getElementById('main-content').scrollTop = state.homeScrollTop;
+    } else if (page === 'project-detail' && state.detailScrollTop) {
+      document.getElementById('main-content').scrollTop = state.detailScrollTop;
+    }
+  }, 50);
 }
 
-function goBack() { navigateTo('home'); }
+function goBack() {
+  if (state.currentPage === 'category-view') {
+    navigateTo('home');
+  } else {
+    navigateTo('home');
+  }
+}
 
 function setTitle(t) { document.getElementById('header-title').textContent = t; }
 
@@ -91,6 +113,7 @@ function renderPage(page, data) {
     case 'export': renderExport(main); break;
     case 'project-detail': renderProjectDetail(main, data); break;
     case 'edit-project': renderEditProject(main, data); break;
+    case 'category-view': renderCategoryView(main, data); break;
   }
 }
 
@@ -121,18 +144,22 @@ async function renderHome(container) {
     <div class="stat-card"><div class="stat-num">${projects.length}</div><div class="stat-label">打卡项目</div></div>
   </div>`;
 
-  html += '<h3 style="font-size:14px;color:var(--text-light);margin-bottom:10px;">今日打卡</h3>';
+  html += '<h3 style="font-size:14px;color:var(--text-light);margin-bottom:10px;">今日打卡 <span style="font-size:11px;">（长按拖拽排序）</span></h3>';
+  html += '<div id="project-list">';
 
   for (const project of projects) {
     const records = await db.getRecordsByProject(project.id);
     const streak = calcStreak(records);
     const todayRec = records.find(r => r.date === today);
 
-    html += `<div class="card" id="home-card-${project.id}">
+    html += `<div class="card draggable-card" id="home-card-${project.id}" draggable="true" data-project-id="${project.id}">
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-        <div>
-          <div style="font-weight:600;cursor:pointer;" onclick="openProject('${project.id}')">${project.emoji || '📌'} ${escapeHtml(project.name)}</div>
-          <div style="font-size:12px;color:var(--text-light);">🔥 连续 ${streak} 天</div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="drag-handle" style="cursor:grab;font-size:16px;color:var(--text-light);">⠿</span>
+          <div>
+            <div style="font-weight:600;cursor:pointer;" onclick="openProject('${project.id}')">${project.emoji || '📌'} ${escapeHtml(project.name)}</div>
+            <div style="font-size:12px;color:var(--text-light);">🔥 连续 ${streak} 天</div>
+          </div>
         </div>
         ${todayRec ? '<span style="color:var(--success);font-size:13px;">已完成 ✓</span>' : ''}
       </div>`;
@@ -153,8 +180,16 @@ async function renderHome(container) {
     html += '</div>';
   }
 
+  html += '</div>'; // close #project-list
+
+  // 自动分类板块
+  html += await renderAutoCategories(projects);
+
   html += '<button class="btn btn-secondary btn-full" onclick="showCreateProject()" style="margin-top:12px;">+ 添加新项目</button>';
   container.innerHTML = html;
+
+  // 初始化拖拽排序
+  initDragSort();
 }
 
 async function undoCheckinHome(projectId, recordId) {
@@ -162,6 +197,311 @@ async function undoCheckinHome(projectId, recordId) {
     await db.deleteRecord(recordId);
     renderPage('home');
   }
+}
+
+// ===== 拖拽排序 =====
+function initDragSort() {
+  const list = document.getElementById('project-list');
+  if (!list) return;
+
+  let draggedEl = null;
+
+  list.addEventListener('dragstart', (e) => {
+    const card = e.target.closest('.draggable-card');
+    if (!card) return;
+    draggedEl = card;
+    card.style.opacity = '0.5';
+    e.dataTransfer.effectAllowed = 'move';
+  });
+
+  list.addEventListener('dragend', (e) => {
+    if (draggedEl) draggedEl.style.opacity = '1';
+    draggedEl = null;
+    // 保存新顺序
+    saveDragOrder();
+  });
+
+  list.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const card = e.target.closest('.draggable-card');
+    if (!card || card === draggedEl) return;
+    const rect = card.getBoundingClientRect();
+    const midY = rect.top + rect.height / 2;
+    if (e.clientY < midY) {
+      list.insertBefore(draggedEl, card);
+    } else {
+      list.insertBefore(draggedEl, card.nextSibling);
+    }
+  });
+
+  // 触摸设备支持
+  let touchStartY = 0;
+  let touchEl = null;
+
+  list.addEventListener('touchstart', (e) => {
+    const card = e.target.closest('.draggable-card');
+    const handle = e.target.closest('.drag-handle');
+    if (!card || !handle) return;
+    touchEl = card;
+    touchStartY = e.touches[0].clientY;
+    card.style.opacity = '0.5';
+  }, { passive: true });
+
+  list.addEventListener('touchmove', (e) => {
+    if (!touchEl) return;
+    e.preventDefault();
+    const touchY = e.touches[0].clientY;
+    const cards = [...list.querySelectorAll('.draggable-card')];
+    for (const card of cards) {
+      if (card === touchEl) continue;
+      const rect = card.getBoundingClientRect();
+      const midY = rect.top + rect.height / 2;
+      if (touchY < midY && touchY > rect.top) {
+        list.insertBefore(touchEl, card);
+        break;
+      } else if (touchY > midY && touchY < rect.bottom) {
+        list.insertBefore(touchEl, card.nextSibling);
+        break;
+      }
+    }
+  }, { passive: false });
+
+  list.addEventListener('touchend', () => {
+    if (touchEl) {
+      touchEl.style.opacity = '1';
+      touchEl = null;
+      saveDragOrder();
+    }
+  });
+}
+
+async function saveDragOrder() {
+  const list = document.getElementById('project-list');
+  if (!list) return;
+  const cards = list.querySelectorAll('.draggable-card');
+  for (let i = 0; i < cards.length; i++) {
+    const projectId = cards[i].dataset.projectId;
+    const project = await db.getProject(projectId);
+    if (project && project.order !== i) {
+      project.order = i;
+      await db.saveProject(project);
+    }
+  }
+}
+
+// ===== 分类管理（自动 + 手动） =====
+async function renderAutoCategories(projects) {
+  const manualCats = await db.getCategories();
+
+  // 自动分类：分析项目名称前缀
+  const autoCategories = {};
+  for (const p of projects) {
+    const name = p.name;
+    const match = name.match(/^(.+?)[\ \-\_\|\·\：\:]/);
+    if (match) {
+      const prefix = match[1].trim();
+      if (!autoCategories[prefix]) autoCategories[prefix] = [];
+      autoCategories[prefix].push(p);
+    }
+  }
+  const validAuto = Object.entries(autoCategories).filter(([_, items]) => items.length >= 2);
+
+  // 合并：手动分类优先显示
+  let html = '<h3 style="font-size:14px;color:var(--text-light);margin:16px 0 10px;">📂 分类 <button class="btn-sm btn-secondary" onclick="showManageCategories()" style="font-size:11px;padding:2px 8px;border-radius:10px;border:1px solid var(--border);background:var(--card-bg);cursor:pointer;margin-left:6px;">管理</button></h3>';
+  html += '<div style="display:flex;gap:8px;flex-wrap:wrap;">';
+
+  // 手动分类
+  for (const cat of manualCats) {
+    const count = projects.filter(p => (p.categoryId === cat.id)).length;
+    html += `<button class="quick-btn" onclick="openManualCategory('${cat.id}')" style="padding:8px 14px;font-size:13px;">
+      ${cat.emoji || '📁'} ${escapeHtml(cat.name)} <span style="color:var(--text-light);">(${count})</span>
+    </button>`;
+  }
+
+  // 自动分类（排除已被手动分类覆盖的）
+  const manualNames = manualCats.map(c => c.name);
+  for (const [prefix, items] of validAuto) {
+    if (manualNames.includes(prefix)) continue;
+    html += `<button class="quick-btn" onclick="openCategory('${escapeHtml(prefix)}')" style="padding:8px 14px;font-size:13px;">
+      🏷️ ${escapeHtml(prefix)} <span style="color:var(--text-light);">(${items.length})</span>
+    </button>`;
+  }
+
+  html += '</div>';
+  return html;
+}
+
+// 手动分类管理弹窗
+async function showManageCategories() {
+  const cats = await db.getCategories();
+  const projects = await db.getProjects();
+
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+
+  let catListHtml = '';
+  for (const cat of cats) {
+    const count = projects.filter(p => p.categoryId === cat.id).length;
+    catListHtml += `<div style="display:flex;align-items:center;justify-content:space-between;padding:8px;background:var(--bg);border-radius:6px;margin-bottom:6px;">
+      <span>${cat.emoji || '📁'} ${escapeHtml(cat.name)} (${count}个项目)</span>
+      <div style="display:flex;gap:4px;">
+        <button class="btn-sm" onclick="editCategory('${cat.id}')" style="border:none;background:none;cursor:pointer;">✏️</button>
+        <button class="btn-sm" onclick="deleteCategoryConfirm('${cat.id}')" style="border:none;background:none;cursor:pointer;">🗑️</button>
+      </div>
+    </div>`;
+  }
+
+  overlay.innerHTML = `
+    <div class="modal">
+      <div class="modal-title">管理分类</div>
+      <div id="cat-list">${catListHtml || '<p style="color:var(--text-light);font-size:13px;">暂无手动分类</p>'}</div>
+      <hr style="border:none;border-top:1px solid var(--border);margin:16px 0;">
+      <h4 style="font-size:14px;margin-bottom:8px;">添加新分类</h4>
+      <div style="display:flex;gap:6px;margin-bottom:8px;">
+        <input type="text" class="form-input" id="new-cat-emoji" placeholder="emoji" style="width:60px;text-align:center;" value="📁">
+        <input type="text" class="form-input" id="new-cat-name" placeholder="分类名称" style="flex:1;">
+      </div>
+      <button class="btn btn-primary btn-sm btn-full" onclick="addNewCategory()">添加分类</button>
+      <hr style="border:none;border-top:1px solid var(--border);margin:16px 0;">
+      <h4 style="font-size:14px;margin-bottom:8px;">分配项目到分类</h4>
+      <div id="assign-area">
+        ${renderAssignArea(projects, cats)}
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-secondary btn-sm" onclick="this.closest('.modal-overlay').remove()">关闭</button>
+      </div>
+    </div>`;
+
+  document.body.appendChild(overlay);
+}
+
+function renderAssignArea(projects, cats) {
+  if (cats.length === 0) return '<p style="color:var(--text-light);font-size:12px;">先添加分类，再分配项目</p>';
+  let html = '';
+  for (const p of projects) {
+    html += `<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;font-size:13px;">
+      <span style="flex:1;">${p.emoji || '📌'} ${escapeHtml(p.name)}</span>
+      <select class="form-select" style="width:120px;padding:4px 8px;font-size:12px;" onchange="assignProjectCategory('${p.id}', this.value)">
+        <option value="">无分类</option>
+        ${cats.map(c => `<option value="${c.id}" ${p.categoryId === c.id ? 'selected' : ''}>${c.emoji || '📁'} ${escapeHtml(c.name)}</option>`).join('')}
+      </select>
+    </div>`;
+  }
+  return html;
+}
+
+async function addNewCategory() {
+  const emoji = document.getElementById('new-cat-emoji').value.trim() || '📁';
+  const name = document.getElementById('new-cat-name').value.trim();
+  if (!name) { alert('请输入分类名称'); return; }
+
+  const cats = await db.getCategories();
+  await db.saveCategory({ name, emoji, order: cats.length });
+
+  // 刷新弹窗
+  document.querySelector('.modal-overlay').remove();
+  showManageCategories();
+}
+
+async function deleteCategoryConfirm(catId) {
+  if (!confirm('确定删除此分类？项目不会被删除，只是取消分类。')) return;
+  // 取消该分类下所有项目的分类标记
+  const projects = await db.getProjects();
+  for (const p of projects) {
+    if (p.categoryId === catId) {
+      p.categoryId = '';
+      await db.saveProject(p);
+    }
+  }
+  await db.deleteCategory(catId);
+  document.querySelector('.modal-overlay').remove();
+  showManageCategories();
+}
+
+async function editCategory(catId) {
+  const cat = await db._get('categories', catId);
+  if (!cat) return;
+  const newName = prompt('修改分类名称：', cat.name);
+  if (newName && newName.trim()) {
+    cat.name = newName.trim();
+    const newEmoji = prompt('修改图标 (emoji)：', cat.emoji || '📁');
+    if (newEmoji) cat.emoji = newEmoji.trim();
+    await db.saveCategory(cat);
+    document.querySelector('.modal-overlay').remove();
+    showManageCategories();
+  }
+}
+
+async function assignProjectCategory(projectId, catId) {
+  const project = await db.getProject(projectId);
+  if (!project) return;
+  project.categoryId = catId || '';
+  await db.saveProject(project);
+}
+
+// 打开手动分类视图
+async function openManualCategory(catId) {
+  state.currentCategoryId = catId;
+  navigateTo('category-view', { type: 'manual', id: catId });
+}
+
+async function renderCategoryView(container, data) {
+  let projects = await db.getProjects();
+  let title = '';
+
+  if (data && data.type === 'manual') {
+    // 手动分类
+    const cat = await db._get('categories', data.id);
+    title = cat ? `${cat.emoji || '📁'} ${cat.name}` : '分类';
+    projects = projects.filter(p => p.categoryId === data.id);
+  } else {
+    // 自动分类（前缀匹配）
+    const prefix = data;
+    title = `🏷️ ${prefix}`;
+    const regex = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\ \\-\\_\\|\\·\\：\\:]`);
+    projects = projects.filter(p => regex.test(p.name));
+  }
+
+  setTitle(title);
+  let html = '';
+  const today = todayStr();
+
+  if (projects.length === 0) {
+    html = '<div class="empty-state"><div class="empty-emoji">📂</div><div class="empty-text">该分类下暂无项目</div></div>';
+    container.innerHTML = html;
+    return;
+  }
+
+  for (const project of projects) {
+    const records = await db.getRecordsByProject(project.id);
+    const streak = calcStreak(records);
+    const todayRec = records.find(r => r.date === today);
+
+    html += `<div class="card">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+        <div>
+          <div style="font-weight:600;cursor:pointer;" onclick="openProject('${project.id}')">${project.emoji || '📌'} ${escapeHtml(project.name)}</div>
+          <div style="font-size:12px;color:var(--text-light);">🔥 连续 ${streak} 天 · 共 ${records.length} 次</div>
+        </div>
+        ${todayRec ? '<span style="color:var(--success);">✅</span>' : '<span style="opacity:0.3;">⬜</span>'}
+      </div>`;
+
+    if (!todayRec) {
+      html += renderCheckinAction(project);
+    } else {
+      let display = '';
+      if (todayRec.type === 'amount') display = `💰 ${todayRec.value}`;
+      else if (todayRec.type === 'text') display = `📝 ${escapeHtml(String(todayRec.value || '').slice(0, 30))}`;
+      else display = '✅';
+      html += `<div style="font-size:13px;color:var(--text-light);">${display}</div>`;
+    }
+
+    html += '</div>';
+  }
+
+  container.innerHTML = html;
 }
 
 function calcStreak(records) {
@@ -267,7 +607,7 @@ function switchCheckinType(pid, type) {
   } else if (type === 'amount') {
     area.innerHTML = `
       <div style="display:flex;gap:8px;align-items:center;">
-        <input type="number" class="form-input" id="amount-${pid}" placeholder="输入金额" style="flex:1;">
+        <input type="number" class="form-input" id="amount-${pid}" placeholder="输入金额" step="0.001" style="flex:1;">
         <button class="btn btn-success btn-sm" onclick="doCheckinAmount('${pid}')">确认</button>
       </div>`;
     // 加载快捷按钮
@@ -320,13 +660,21 @@ async function doCheckinText(projectId) {
 }
 
 function refreshCurrentPage() {
+  const main = document.getElementById('main-content');
+  const scrollTop = main.scrollTop;
+
   if (state.currentPage === 'project-detail') {
     renderPage('project-detail', state.currentProject);
   } else if (state.currentPage === 'home') {
     renderPage('home');
+  } else if (state.currentPage === 'category-view') {
+    renderPage('category-view', state.currentCategory);
   } else {
     renderPage('checkin');
   }
+
+  // 恢复滚动
+  setTimeout(() => { main.scrollTop = scrollTop; }, 50);
 }
 
 async function fillSameAsYesterday(projectId, type) {
@@ -473,7 +821,7 @@ function renderCalendar(records, project) {
     const classes = ['day-cell'];
     if (isToday) classes.push('today');
     if (isChecked) classes.push('checked');
-    html += `<div class="${classes.join(' ')}">${d}</div>`;
+    html += `<div class="${classes.join(' ')}" onclick="onCalendarDayClick('${dateStr}')" style="cursor:pointer;">${d}</div>`;
   }
 
   html += '</div></div>';
@@ -485,11 +833,67 @@ function changeMonth(delta) {
   // 这里暂时只显示当前月
 }
 
+async function onCalendarDayClick(dateStr) {
+  const project = state.currentProject;
+  if (!project) return;
+
+  const record = await db.getRecordByDate(project.id, dateStr);
+
+  if (record) {
+    // 已有记录 → 弹出编辑
+    editRecord(record.id);
+  } else {
+    // 无记录 → 弹出补打卡（预填日期）
+    showAddPastRecordForDate(project.id, dateStr);
+  }
+}
+
+function showAddPastRecordForDate(projectId, dateStr) {
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+
+  overlay.innerHTML = `
+    <div class="modal">
+      <div class="modal-title">补打卡 - ${dateStr}</div>
+      <div class="form-group">
+        <label class="form-label">日期</label>
+        <input type="date" class="form-input" id="past-date" value="${dateStr}">
+      </div>
+      <div class="form-group">
+        <label class="form-label">打卡方式</label>
+        <select class="form-select" id="past-type">
+          <option value="simple">✅ 直接打卡</option>
+          <option value="amount">💰 金额</option>
+          <option value="text">📝 文字</option>
+        </select>
+      </div>
+      <div id="past-value-area"></div>
+      <div class="modal-actions">
+        <button class="btn btn-secondary btn-sm" onclick="this.closest('.modal-overlay').remove()">取消</button>
+        <button class="btn btn-primary btn-sm" onclick="savePastRecord('${projectId}')">保存</button>
+      </div>
+    </div>`;
+
+  document.body.appendChild(overlay);
+
+  overlay.querySelector('#past-type').addEventListener('change', (e) => {
+    const area = overlay.querySelector('#past-value-area');
+    if (e.target.value === 'amount') {
+      area.innerHTML = `<div class="form-group"><label class="form-label">金额</label><input type="number" class="form-input" id="past-value" step="0.001"></div>`;
+    } else if (e.target.value === 'text') {
+      area.innerHTML = `<div class="form-group"><label class="form-label">内容</label><textarea class="form-textarea" id="past-value"></textarea></div>`;
+    } else {
+      area.innerHTML = '';
+    }
+  });
+}
+
 function calcTotal(records) {
   return records.reduce((sum, r) => {
     const n = parseFloat(r.value);
     return sum + (isNaN(n) ? 0 : n);
-  }, 0).toFixed(1);
+  }, 0).toFixed(3).replace(/\.?0+$/, '');
 }
 
 function renderWeeklySummary(amountRecords) {
@@ -531,7 +935,7 @@ function renderWeeklySummary(amountRecords) {
     html += `<tr style="${isCurrentWeek ? 'background:var(--primary-light);' : ''}border-bottom:1px solid var(--border);">
       <td style="padding:8px 4px;">${label}${isCurrentWeek ? ' 📍' : ''}</td>
       <td style="padding:8px 4px;text-align:right;">${week.count}次</td>
-      <td style="padding:8px 4px;text-align:right;font-weight:600;">${week.total.toFixed(1)}</td>
+      <td style="padding:8px 4px;text-align:right;font-weight:600;">${week.total.toFixed(3).replace(/\.?0+$/, '')}</td>
     </tr>`;
   }
 
@@ -574,7 +978,7 @@ async function editRecord(recordId) {
   if (record.type === 'amount') {
     valueInput = `<div class="form-group">
       <label class="form-label">金额</label>
-      <input type="number" class="form-input" id="edit-value" value="${record.value || ''}">
+      <input type="number" class="form-input" id="edit-value" step="0.001" value="${record.value || ''}">
     </div>`;
   } else if (record.type === 'text') {
     valueInput = `<div class="form-group">

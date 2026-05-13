@@ -1,5 +1,5 @@
 const DB_NAME = 'check-in-app';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 class Database {
   constructor() { this.db = null; }
@@ -18,6 +18,9 @@ class Database {
           const store = db.createObjectStore('records', { keyPath: 'id' });
           store.createIndex('projectId', 'projectId', { unique: false });
           store.createIndex('date', 'date', { unique: false });
+        }
+        if (!db.objectStoreNames.contains('categories')) {
+          db.createObjectStore('categories', { keyPath: 'id' });
         }
       };
     });
@@ -72,6 +75,21 @@ class Database {
   }
 
   async deleteRecord(id) { return this._delete('records', id); }
+
+  async getRecord(id) { return this._get('records', id); }
+
+  // 手动分类
+  async getCategories() {
+    const cats = await this._getAll('categories');
+    return cats.sort((a, b) => (a.order || 0) - (b.order || 0));
+  }
+
+  async saveCategory(cat) {
+    if (!cat.id) cat.id = this._genId();
+    return this._put('categories', cat);
+  }
+
+  async deleteCategory(id) { return this._delete('categories', id); }
 
   // 工具
   _genId() { return Date.now().toString(36) + Math.random().toString(36).substr(2, 9); }
