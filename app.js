@@ -120,9 +120,12 @@ function renderPage(page, data) {
 // ===== 总览页 =====
 async function renderHome(container) {
   setTitle('每日打卡 ✅');
-  const projects = await db.getProjects();
+  const allProjects = await db.getProjects();
+  // 过滤隐藏项目
+  const projects = allProjects.filter(p => !p.hidden);
+  const hiddenCount = allProjects.length - projects.length;
 
-  if (projects.length === 0) {
+  if (projects.length === 0 && hiddenCount === 0) {
     container.innerHTML = `
       <div class="empty-state">
         <div class="empty-emoji">📋</div>
@@ -144,37 +147,29 @@ async function renderHome(container) {
     <div class="stat-card"><div class="stat-num">${projects.length}</div><div class="stat-label">打卡项目</div></div>
   </div>`;
 
-  html += '<h3 style="font-size:14px;color:var(--text-light);margin-bottom:10px;">今日打卡 <span style="font-size:11px;">（长按拖拽排序）</span></h3>';
-  html += '<div id="project-list">';
+  html += '<h3 style="font-size:14px;color:var(--text-light);margin-bottom:10px;">今日打卡</h3>';
+  html += '<div id="project-list" style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;">';
 
   for (const project of projects) {
     const records = await db.getRecordsByProject(project.id);
     const streak = calcStreak(records);
     const todayRec = records.find(r => r.date === today);
 
-    html += `<div class="card draggable-card" id="home-card-${project.id}" draggable="true" data-project-id="${project.id}">
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-        <div style="display:flex;align-items:center;gap:8px;">
-          <span class="drag-handle" style="cursor:grab;font-size:16px;color:var(--text-light);">⠿</span>
-          <div>
-            <div style="font-weight:600;cursor:pointer;" onclick="openProject('${project.id}')">${project.emoji || '📌'} ${escapeHtml(project.name)}</div>
-            <div style="font-size:12px;color:var(--text-light);">🔥 连续 ${streak} 天</div>
-          </div>
-        </div>
-        ${todayRec ? '<span style="color:var(--success);font-size:13px;">已完成 ✓</span>' : ''}
-      </div>`;
+    html += `<div class="card draggable-card" id="home-card-${project.id}" draggable="true" data-project-id="${project.id}" style="padding:12px;margin-bottom:0;">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+        <div style="font-weight:600;font-size:13px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" onclick="openProject('${project.id}')">${project.emoji || '📌'} ${escapeHtml(project.name)}</div>
+        ${todayRec ? '<span style="font-size:12px;">✅</span>' : '<span style="font-size:12px;opacity:0.3;">⬜</span>'}
+      </div>
+      <div style="font-size:11px;color:var(--text-light);margin-bottom:6px;">🔥 ${streak}天</div>`;
 
     if (todayRec) {
       let display = '';
       if (todayRec.type === 'amount') display = `💰 ${todayRec.value}`;
-      else if (todayRec.type === 'text') display = `📝 ${escapeHtml(String(todayRec.value || '').slice(0, 30))}`;
-      else display = '✅';
-      html += `<div style="display:flex;align-items:center;justify-content:space-between;">
-        <span style="font-size:13px;color:var(--text-light);">${display}</span>
-        <button class="btn btn-sm btn-danger" onclick="undoCheckinHome('${project.id}', '${todayRec.id}')">撤销</button>
-      </div>`;
+      else if (todayRec.type === 'text') display = `📝 ${escapeHtml(String(todayRec.value || '').slice(0, 15))}`;
+      else display = '✅ 已打';
+      html += `<div style="font-size:11px;color:var(--text-light);">${display}</div>`;
     } else {
-      html += renderCheckinAction(project);
+      html += renderCompactCheckinAction(project);
     }
 
     html += '</div>';
@@ -183,13 +178,109 @@ async function renderHome(container) {
   html += '</div>'; // close #project-list
 
   // 自动分类板块
-  html += await renderAutoCategories(projects);
+  html += await renderAutoCategories(allProjects.filter(p => !p.hidden));
+
+  // 隐藏项目入口
+  if (hiddenCount > 0) {
+    html += `<button class="btn btn-secondary btn-sm" onclick="showHiddenProjects()" style="margin-top:12px;">📦 已归档项目 (${hiddenCount})</button>`;
+  }
 
   html += '<button class="btn btn-secondary btn-full" onclick="showCreateProject()" style="margin-top:12px;">+ 添加新项目</button>';
   container.innerHTML = html;
 
-  // 初始化拖拽排序
   initDragSort();
+}
+
+// 紧凑版打卡操作（用于网格卡片）
+function renderCompactCheckinAction(project) {
+  const pid = project.id;
+  return `
+    <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
+      <button class="quick-btn" style="font-size:11px;padding:3px 8px;" onclick="event.stopPropagation();doCheckinSimple('${pid}')">✅</button>
+      <button class="quick-btn" style="font-size:11px;padding:3px 8px;" onclick="event.stopPropagation();showQuickAmount('${pid}')">💰</button>
+      <button class="quick-btn" style="font-size:11px;padding:3px 8px;" onclick="event.stopPropagation();showQuickText('${pid}')">📝</button>
+    </div>
+    <div id="compact-input-${pid}" style="margin-top:4px;display:none;"></div>`;
+}
+
+function showQuickAmount(pid) {
+  const area = document.getElementById(`compact-input-${pid}`);
+  area.style.display = '';
+  area.innerHTML = `<div style="display:flex;gap:4px;">
+    <input type="number" id="amt-${pid}" step="0.001" placeholder="金额" style="flex:1;padding:4px 6px;border:1px solid var(--border);border-radius:6px;font-size:12px;">
+    <button class="btn btn-success btn-sm" style="padding:3px 8px;font-size:11px;" onclick="submitQuickAmount('${pid}')">✓</button>
+  </div>`;
+}
+
+function showQuickText(pid) {
+  const area = document.getElementById(`compact-input-${pid}`);
+  area.style.display = '';
+  area.innerHTML = `<div style="display:flex;gap:4px;">
+    <input type="text" id="txt-${pid}" placeholder="内容" style="flex:1;padding:4px 6px;border:1px solid var(--border);border-radius:6px;font-size:12px;">
+    <button class="btn btn-success btn-sm" style="padding:3px 8px;font-size:11px;" onclick="submitQuickText('${pid}')">✓</button>
+  </div>`;
+}
+
+async function submitQuickAmount(pid) {
+  const input = document.getElementById(`amt-${pid}`);
+  const value = input.value.trim();
+  if (!value) return;
+  await db.saveRecord({ projectId: pid, date: todayStr(), value, type: 'amount' });
+  refreshCurrentPage();
+}
+
+async function submitQuickText(pid) {
+  const input = document.getElementById(`txt-${pid}`);
+  const value = input.value.trim();
+  if (!value) return;
+  await db.saveRecord({ projectId: pid, date: todayStr(), value, type: 'text' });
+  refreshCurrentPage();
+}
+
+// ===== 隐藏/归档项目 =====
+async function toggleHideProject(projectId) {
+  const project = await db.getProject(projectId);
+  if (!project) return;
+  project.hidden = !project.hidden;
+  await db.saveProject(project);
+  refreshCurrentPage();
+}
+
+async function showHiddenProjects() {
+  const allProjects = await db.getProjects();
+  const hidden = allProjects.filter(p => p.hidden);
+
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+
+  let listHtml = '';
+  for (const p of hidden) {
+    listHtml += `<div style="display:flex;align-items:center;justify-content:space-between;padding:10px;background:var(--bg);border-radius:8px;margin-bottom:6px;">
+      <span>${p.emoji || '📌'} ${escapeHtml(p.name)}</span>
+      <button class="btn btn-sm btn-secondary" onclick="restoreProject('${p.id}')">恢复显示</button>
+    </div>`;
+  }
+
+  overlay.innerHTML = `
+    <div class="modal">
+      <div class="modal-title">📦 已归档项目</div>
+      <p style="font-size:12px;color:var(--text-light);margin-bottom:12px;">这些项目的历史记录仍会包含在备份导出中</p>
+      ${listHtml || '<p style="color:var(--text-light);">无归档项目</p>'}
+      <div class="modal-actions">
+        <button class="btn btn-secondary btn-sm" onclick="this.closest('.modal-overlay').remove()">关闭</button>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+}
+
+async function restoreProject(projectId) {
+  const project = await db.getProject(projectId);
+  if (!project) return;
+  project.hidden = false;
+  await db.saveProject(project);
+  document.querySelector('.modal-overlay').remove();
+  refreshCurrentPage();
 }
 
 async function undoCheckinHome(projectId, recordId) {
@@ -780,6 +871,7 @@ async function renderProjectDetail(container, project) {
   html += `
     <div style="display:flex;gap:8px;margin-top:16px;">
       <button class="btn btn-secondary btn-sm" onclick="navigateTo('edit-project', state.currentProject)">编辑项目</button>
+      <button class="btn btn-secondary btn-sm" onclick="toggleHideProject('${project.id}')">📦 归档</button>
       <button class="btn btn-danger btn-sm" onclick="deleteProjectConfirm('${project.id}')">删除项目</button>
     </div>`;
 
