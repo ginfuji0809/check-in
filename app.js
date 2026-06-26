@@ -14,13 +14,17 @@ const CHECK_TYPES = {
 };
 
 function todayStr() {
-  return new Date().toISOString().slice(0, 10);
+  // 使用北京时间 (UTC+8)
+  const now = new Date();
+  const beijing = new Date(now.getTime() + (8 * 60 + now.getTimezoneOffset()) * 60000);
+  return beijing.toISOString().slice(0, 10);
 }
 
 function yesterdayStr() {
-  const d = new Date();
-  d.setDate(d.getDate() - 1);
-  return d.toISOString().slice(0, 10);
+  const now = new Date();
+  const beijing = new Date(now.getTime() + (8 * 60 + now.getTimezoneOffset()) * 60000);
+  beijing.setDate(beijing.getDate() - 1);
+  return beijing.toISOString().slice(0, 10);
 }
 
 // ===== 初始化 =====
